@@ -8,4 +8,4 @@ webhooks_path = "/webhooks/app/uninstalled"
 {%- endif %}
 [commands]
 predev = "{{ exec }} prisma generate"
-dev = "{{ exec }} prisma migrate deploy && {{ exec }} remix vite:dev"
+dev = "{{ exec }} prisma generate && node scripts/migrate-deploy.mjs && {{ exec }} remix vite:dev"

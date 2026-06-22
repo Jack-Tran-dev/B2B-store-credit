@@ -15,8 +15,13 @@ generator client {
 }
 
 datasource db {
-  provider = "sqlite"
-  url      = "file:dev.sqlite"
+  provider  = "postgresql"
+  // Runtime connection — use the Supabase connection pooler (port 6543) so the
+  // app survives concurrent connections: ...pooler...:6543/postgres?pgbouncer=true
+  url       = env("DATABASE_URL")
+  // Direct connection (port 5432) used only by `prisma migrate` / introspection,
+  // which can't run through PgBouncer.
+  directUrl = env("DIRECT_URL")
 }
 
 // ---------------------------------------------------------------------------
