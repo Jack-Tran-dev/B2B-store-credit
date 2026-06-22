@@ -1,0 +1,44 @@
+# Learn more about configuring your app at https://shopify.dev/docs/apps/tools/cli/configuration
+
+application_url = "https://shopify.dev/apps/default-app-home"
+embedded = true
+client_id = "a3b08d309e0d9aefdd04d16f44459486"
+name = "B2B Store Credit"
+
+[build]
+include_config_on_deploy = true
+automatically_update_urls_on_dev = true
+
+[webhooks]
+api_version = "2026-04"
+
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/app/scopes_update"
+  topics = [ "app/scopes_update" ]
+
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/app/uninstalled"
+  topics = [ "app/uninstalled" ]
+
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/b2b"
+  topics = [
+  "companies/create",
+  "companies/delete",
+  "companies/update",
+  "company_locations/create",
+  "company_locations/delete",
+  "company_locations/update",
+  "fulfillments/create",
+  "orders/cancelled",
+  "orders/fulfilled",
+  "orders/updated",
+  "refunds/create"
+]
+
+[access_scopes]
+# Learn more at https://shopify.dev/docs/apps/tools/cli/configuration#access_scopes
+scopes = "read_orders,read_fulfillments,read_customers,read_companies,read_locations,read_store_credit_account_transactions,write_store_credit_account_transactions"
+
+[auth]
+redirect_urls = [ "https://shopify.dev/apps/default-app-home/api/auth" ]

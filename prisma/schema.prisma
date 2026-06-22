@@ -1,0 +1,189 @@
+// SweetNight B2B Store Credit — Prisma schema
+// Implements the data model in Architecture §4 (the 6 core entities).
+//
+// Datastore: SQLite for local dev (zero-config). For production, swap the
+// `provider` below to "postgresql" and point `url` at the Postgres instance
+// (Architecture §3.3 specifies Postgres as the accumulation store). Types here
+// are kept portable: no SQLite-only or Postgres-only column types, enums are
+// modelled as documented String fields (Prisma enums are not supported on
+// SQLite), and monetary values use Decimal.
+//
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = "file:dev.sqlite"
+}
+
+// ---------------------------------------------------------------------------
+// Auth / framework
+// ---------------------------------------------------------------------------
+
+model Session {
+  id                  String    @id
+  shop                String
+  state               String
+  isOnline            Boolean   @default(false)
+  scope               String?
+  expires             DateTime?
+  accessToken         String
+  userId              BigInt?
+  firstName           String?
+  lastName            String?
+  email               String?
+  accountOwner        Boolean   @default(false)
+  locale              String?
+  collaborator        Boolean?  @default(false)
+  emailVerified       Boolean?  @default(false)
+  refreshToken        String?
+  refreshTokenExpires DateTime?
+}
+
+// ---------------------------------------------------------------------------
+// §4.1 Core Entities
+// ---------------------------------------------------------------------------
+
+/// credit_program_config — single active row (global config) per shop in v1.
+model CreditProgramConfig {
+  id          String   @id @default(cuid())
+  shop        String
+  /// QUARTERLY | SEMI_ANNUAL | ANNUAL | CUSTOM
+  periodType  String   @default("QUARTERLY")
+  /// Used only when periodType = CUSTOM.
+  periodStart DateTime?
+  periodEnd   DateTime?
+  /// false = reset each period (legacy parity / default); true = accumulate forward.
+  accumulateFlag Boolean @default(false)
+  currency    String   @default("USD")
+  /// Set once the one-time historical import of pre-install B2B orders completes.
+  backfilledAt DateTime?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // One active config per shop in v1.
+  @@unique([shop])
+}
+
+/// reward_tier — N rows; non-overlapping min_amounts; reward > 0.
+model RewardTier {
+  id           String   @id @default(cuid())
+  shop         String
+  minAmount    Decimal
+  rewardAmount Decimal
+  /// Tier expiry (inclusive of the day named). After it passes the tier no longer
+  /// qualifies (no reward for accruals/evaluations past this date), and credit
+  /// issued under the tier carries this same expiry (Architecture §2/§4).
+  expiryDate   DateTime?
+  sortOrder    Int      @default(0)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@index([shop, sortOrder])
+}
+
+/// company_account — mirrors a Shopify company; caches the issuance target.
+model CompanyAccount {
+  id                String   @id @default(cuid())
+  shop              String
+  /// Shopify Company GID, e.g. gid://shopify/Company/123
+  shopifyCompanyId  String
+  name              String?
+  /// Resolved primary CompanyLocation GID used as the credit-issuance target.
+  primaryLocationId String?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@unique([shop, shopifyCompanyId])
+}
+
+/// order_fact — one row per order; product amount net of refunds; excl ship/tax.
+model OrderFact {
+  id              String   @id @default(cuid())
+  shop            String
+  /// Shopify Order GID.
+  shopifyOrderId  String
+  /// Shopify Company GID this order is attributed to (null = not a B2B order).
+  companyId       String?
+  /// Shopify Location/CompanyLocation GID the order was placed against.
+  locationId      String?
+  /// Deterministic partition key, e.g. 2026-Q3 / 2026-H1 / 2026-ANNUAL / custom-<configId>.
+  periodKey       String
+  /// Gross fulfilled product amount (sum of fulfilled line items, excl ship/tax).
+  fulfilledAmount Decimal  @default(0)
+  /// Refunded portion of those fulfilled line items.
+  refundedAmount  Decimal  @default(0)
+  /// = fulfilledAmount - refundedAmount. The value that accrues.
+  productAmountNet Decimal @default(0)
+  currency        String   @default("USD")
+  /// FULFILLED | PARTIALLY_FULFILLED | UNFULFILLED | DRAFT | CANCELLED
+  status          String   @default("UNFULFILLED")
+  fulfilledAt     DateTime?
+  /// Idempotency: last Shopify event id applied to this row.
+  lastEventId     String?
+  /// Serialized snapshot of fulfilled line items for recompute-safety (Json not supported on SQLite).
+  lineItemsSnapshot String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@unique([shop, shopifyOrderId])
+  @@index([shop, companyId, periodKey])
+}
+
+/// period_accrual — derived rollup per company per period (recompute-safe from order_fact).
+model PeriodAccrual {
+  id                String   @id @default(cuid())
+  shop              String
+  /// Shopify Company GID.
+  companyId         String
+  periodKey         String
+  accruedNetAmount  Decimal  @default(0)
+  currency          String   @default("USD")
+  lastRecomputedAt  DateTime @default(now())
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@unique([shop, companyId, periodKey])
+  @@index([shop, periodKey])
+}
+
+/// credit_issuance — audit of every issuance; prevents double-issue.
+model CreditIssuance {
+  id                 String   @id @default(cuid())
+  shop               String
+  /// Shopify Company GID.
+  companyId          String
+  periodKey          String
+  tierId             String
+  amount             Decimal
+  expiryDate         DateTime?
+  /// CompanyLocation/owner GID the credit was issued to.
+  shopifyOwnerId     String?
+  /// storeCreditAccountTransaction id returned by Shopify.
+  shopifyCreditTxnId String?
+  /// ISSUED | SUPERSEDED | PENDING | FAILED | FLAGGED
+  status             String   @default("PENDING")
+  /// Optional note (e.g. delta issuance, manual-review reason).
+  note               String?
+  issuedAt           DateTime?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  @@index([shop, companyId, periodKey])
+  @@unique([shop, shopifyCreditTxnId])
+}
+
+/// Idempotency ledger for webhook delivery (Shopify can redeliver).
+model WebhookEvent {
+  id         String   @id @default(cuid())
+  shop       String
+  /// X-Shopify-Webhook-Id (unique per delivery).
+  eventId    String
+  topic      String
+  receivedAt DateTime @default(now())
+
+  @@unique([shop, eventId])
+}
